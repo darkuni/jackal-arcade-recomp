@@ -1,0 +1,90 @@
+name: release
+# Publish a GitHub release (Releases > Draft a new release > Publish) and this
+# workflow builds Windows + macOS + Linux and attaches each to it as soon as
+# that build finishes (a slow macOS runner no longer holds up the others).
+# Run manually (Actions > release > Run workflow) to just get the builds as artifacts.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GOFLAGS: -mod=mod
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.24'}
+      - name: Build jackal.exe
+        env: {GOOS: windows, GOARCH: amd64, CGO_ENABLED: '0'}
+        run: go build -trimpath -ldflags "-H=windowsgui -s -w" -o jackal.exe ./cmd/jackal
+      - uses: actions/upload-artifact@v4
+        with: {name: jackal-windows, path: jackal.exe}
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" jackal.exe --clobber --repo "${{ github.repository }}"
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.24'}
+      - name: Build Jackal.app (universal)
+        run: |
+          set -e
+          APP="dist/Jackal.app"
+          mkdir -p "$APP/Contents/MacOS"
+          CGO_ENABLED=1 GOARCH=arm64 go build -ldflags "-s -w" -o dist/jackal-arm64 ./cmd/jackal
+          CGO_ENABLED=1 GOARCH=amd64 go build -ldflags "-s -w" -o dist/jackal-amd64 ./cmd/jackal
+          lipo -create -output "$APP/Contents/MacOS/jackal" dist/jackal-arm64 dist/jackal-amd64
+          cat > "$APP/Contents/Info.plist" <<'PL'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>jackal</string>
+          <key>CFBundleIdentifier</key><string>local.jackal</string>
+          <key>CFBundleName</key><string>Jackal</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleVersion</key><string>1</string>
+          <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PL
+          codesign --force --deep -s - "$APP"
+          cd dist && zip -qry ../Jackal-mac.zip "Jackal.app"
+      - uses: actions/upload-artifact@v4
+        with: {name: jackal-mac, path: Jackal-mac.zip}
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" Jackal-mac.zip --clobber --repo "${{ github.repository }}"
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.24'}
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev libasound2-dev
+      - name: Build jackal (linux/amd64, SteamOS compatible)
+        env: {GOOS: linux, GOARCH: amd64, CGO_ENABLED: '1'}
+        run: |
+          go build -trimpath -ldflags "-s -w" -o jackal ./cmd/jackal
+          tar -czf Jackal-linux.tar.gz jackal
+      - uses: actions/upload-artifact@v4
+        with: {name: jackal-linux, path: Jackal-linux.tar.gz}
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" Jackal-linux.tar.gz --clobber --repo "${{ github.repository }}"
